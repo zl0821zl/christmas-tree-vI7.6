@@ -574,8 +574,10 @@
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, B, 0, n);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n / 7);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, B.subarray(0, n));
+    if (gl.drawArraysInstanced) {
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n / 7);
+    }
 
     // 闪光
     var fo = 0;
