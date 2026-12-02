@@ -41,10 +41,12 @@
     backdrop-filter:blur(2px)}
   #replay.show{opacity:1}
   #replay:hover{border-color:rgba(255,150,190,.55);background:rgba(255,120,170,.14);transform:rotate(-90deg)}
-  #fallback{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
-    font-family:"PingFang SC","Microsoft YaHei",sans-serif;color:#ffc6de;font-size:14px;letter-spacing:.08em;
+  #fallback{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+    font-family:"PingFang SC","Microsoft YaHei",sans-serif;color:#ffc6de;font-size:13px;letter-spacing:.08em;
     text-align:center;padding:0 24px;line-height:2;background:#06010a}
   #fallback.show{display:flex}
+  #fallback img{width:min(78vw,340px);height:auto;border-radius:12px;margin-bottom:26px;
+    box-shadow:0 18px 50px rgba(255,80,150,.22)}
 </style>
 </head>
 <body>
@@ -57,7 +59,10 @@
 </div>
 <div class="hint" id="hint">拖动旋转 · 滚轮缩放 · R 重播</div>
 <button id="replay" title="重播">↻</button>
-<div id="fallback">当前浏览器不支持 WebGL 2<br>请使用 Chrome / Edge / Safari 新版打开</div>
+<div id="fallback">
+  <img src="cover.png" alt="粉色粒子圣诞树">
+  <div>当前版本不支持动画播放<br>点右上角 ··· 选择「在浏览器打开」</div>
+</div>
 
 <script>
 (function () {
