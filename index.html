@@ -70,7 +70,7 @@
 
   var canvas = document.getElementById('scene');
   var params = new URLSearchParams(location.search);
-  var force2d = params.has('2d');
+  var force2d = !params.has('gl');
   var startOffset = parseFloat(params.get('t') || '0') || 0;
   var freezeAt = params.has('freeze');
   var mode2d = false;
