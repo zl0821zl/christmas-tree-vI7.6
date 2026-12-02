@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06010a">
+<title>Christmas Tree · vI7.6</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#06010a}
+  body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+  #scene{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+  #scene.dragging{cursor:grabbing}
+  .vignette{position:fixed;inset:0;pointer-events:none;
+    background:radial-gradient(125% 95% at 50% 52%,rgba(0,0,0,0) 38%,rgba(0,0,0,.34) 78%,rgba(0,0,0,.62) 100%)}
+  #flash{position:fixed;inset:0;pointer-events:none;opacity:0;mix-blend-mode:screen;
+    background:radial-gradient(circle at var(--fx,50%) var(--fy,22%),#ffffff 0%,#ffe3ef 16%,rgba(255,176,212,0) 58%)}
+  .hud{position:fixed;left:0;right:0;bottom:8vh;text-align:center;pointer-events:none;
+    opacity:0;transform:translateY(14px);transition:opacity 2s cubic-bezier(.22,1,.36,1),transform 2s cubic-bezier(.22,1,.36,1)}
+  .hud.show{opacity:1;transform:none}
+  .hud .en{display:block;font-family:"Optima","Cormorant Garamond",Didot,"Songti SC","STSong",serif;
+    font-size:clamp(24px,4vw,54px);font-weight:300;letter-spacing:.16em;color:#ffedf4;
+    text-shadow:0 0 22px rgba(255,132,182,.55),0 0 64px rgba(255,79,150,.28)}
+  .hud .cn{display:block;margin-top:16px;font-family:"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:clamp(10px,1vw,13px);letter-spacing:.66em;color:rgba(255,196,220,.62);text-indent:.66em}
+  .hint{position:fixed;left:26px;bottom:22px;font-family:"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:11px;letter-spacing:.18em;color:rgba(255,198,222,.34);
+    opacity:0;transition:opacity 1.2s ease;pointer-events:none;user-select:none}
+  .hint.show{opacity:1}
+  .hint.dim{opacity:0}
+  #replay{position:fixed;right:22px;bottom:18px;width:38px;height:38px;border-radius:50%;
+    border:1px solid rgba(255,150,190,.22);background:rgba(255,120,170,.05);
+    color:rgba(255,198,222,.62);font-size:15px;line-height:1;cursor:pointer;
+    opacity:0;transition:opacity 1s ease,transform .5s ease,border-color .3s,background .3s;
+    backdrop-filter:blur(2px)}
+  #replay.show{opacity:1}
+  #replay:hover{border-color:rgba(255,150,190,.55);background:rgba(255,120,170,.14);transform:rotate(-90deg)}
+  #fallback{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+    font-family:"PingFang SC","Microsoft YaHei",sans-serif;color:#ffc6de;font-size:14px;letter-spacing:.08em;
+    text-align:center;padding:0 24px;line-height:2;background:#06010a}
+  #fallback.show{display:flex}
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="vignette"></div>
+<div id="flash"></div>
+<div class="hud" id="hud">
+  <span class="en">Merry Christmas</span>
+  <span class="cn">圣 诞 快 乐 · 2 0 2 6</span>
+</div>
+<div class="hint" id="hint">拖动旋转 · 滚轮缩放 · R 重播</div>
+<button id="replay" title="重播">↻</button>
+<div id="fallback">当前浏览器不支持 WebGL 2<br>请使用 Chrome / Edge / Safari 新版打开</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('scene');
+  var gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    powerPreference: 'high-performance'
+  });
+  if (!gl) { document.getElementById('fallback').classList.add('show'); return; }
+
+  /* ================= 参数（与 Pygame 版一致） ================= */
+  var TR_H = 420.0, TR_R = 172.0, TURNS = 5.4, TIERS = 7;
+  var STRANDS = 3, STRAND_DOTS = 820;
+  var FUZZ_DOTS = 4800;
+  var GROUND_DOTS = 2600;
+  var RING_COUNT = 17;
+  var STARS = 240;
+  var T_VORTEX = 0.45, VORTEX_DUR = 1.75, T_METEOR = 2.3, T_IMPACT = 3.5;
+
+  var WHITE = [[255,230,240],[255,205,225],[255,175,205],[255,145,185],[245,115,165]];
+  var PINK  = [[255,180,210],[255,150,190],[255,120,170],[235,90,145],[215,60,120]];
+
+  /* ================= 随机数 ================= */
+  var seed = 20261225;
+  function rnd() {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+  function pick(list, weights) {
+    var r = rnd(), acc = 0;
+    for (var i = 0; i < list.length; i++) { acc += weights[i]; if (r <= acc) return list[i]; }
+    return list[list.length - 1];
+  }
+  function pickSize(arr) { return arr[(rnd() * arr.length) | 0]; }
+
+  /* ================= 造点 ================= */
+  var PX=[], PY=[], PZ=[], PS=[], PR=[], PG=[], PB=[], PAPP=[], PDUR=[], PRAD=[], PANG=[], PSPIN=[], PSEED=[];
+
+  function add(x, y, z, size, color, app, dur, spin) {
+    PX.push(x); PY.push(y); PZ.push(z); PS.push(size);
+    PR.push(color[0] / 255); PG.push(color[1] / 255); PB.push(color[2] / 255);
+    PAPP.push(app); PDUR.push(dur);
+    PRAD.push(Math.sqrt(x * x + z * z)); PANG.push(Math.atan2(z, x));
+    PSPIN.push(spin); PSEED.push(rnd());
+  }
+
+  // 螺旋光带
+  (function () {
+    for (var sd = 0; sd < STRANDS; sd++) {
+      var ao = sd * 2 * Math.PI / STRANDS;
+      for (var i = 0; i < STRAND_DOTS; i++) {
+        var f = i / (STRAND_DOTS - 1);
+        var baseR = TR_R * Math.pow(1 - f, 1.05);
+        var scallop = 1 + 0.14 * Math.sin(f * TURNS * TIERS * 0.9);
+        var r = baseR * scallop;
+        var th = f * TURNS * 2 * Math.PI + ao;
+        var app = T_VORTEX + rnd() * 0.55;
+        var dur = VORTEX_DUR * (0.85 + 0.3 * rnd());
+        var c = pick(WHITE.slice(0, 3), [0.42, 0.34, 0.24]);
+        add(Math.cos(th) * r, f * TR_H, Math.sin(th) * r, pickSize([1.3,1.7,2.1]), c, app, dur, 3.4 + rnd() * 2.6);
+
+        var c2 = pick(WHITE.slice(1, 4), [0.40, 0.36, 0.24]);
+        add(Math.cos(th) * r * 0.9, f * TR_H, Math.sin(th) * r * 0.9, pickSize([1.2,1.5,1.9]), c2, app, dur, 3.0 + rnd() * 2.4);
+      }
+    }
+  })();
+
+  // 树身浮尘
+  (function () {
+    for (var i = 0; i < FUZZ_DOTS; i++) {
+      var f = Math.pow(rnd(), 0.8);
+      var baseR = TR_R * Math.pow(1 - f, 1.05);
+      var r = baseR * (0.55 + rnd() * 0.47);
+      var th = rnd() * Math.PI * 2;
+      var c = pick(WHITE.slice(1, 4), [0.40, 0.38, 0.22]);
+      add(Math.cos(th) * r, f * TR_H, Math.sin(th) * r, pickSize([1.2,1.6]), c,
+          T_VORTEX + rnd() * 0.70, VORTEX_DUR * (0.85 + 0.35 * rnd()), 1.6 + rnd() * 3.2);
+    }
+  })();
+
+  // 地面粉色星尘
+  (function () {
+    var EXT = TR_R * 3.6;
+    for (var i = 0; i < GROUND_DOTS; i++) {
+      var ang = rnd() * Math.PI * 2;
+      var rad = Math.pow(rnd(), 0.45) * EXT;
+      var c = pick(PINK, [0.30, 0.30, 0.20, 0.12, 0.08]);
+      add(Math.cos(ang) * rad, -2, Math.sin(ang) * rad, pickSize([1.2,1.6]), c,
+          0.15 + (rad / EXT) * 0.65, 1.0, 0.5 + rnd() * 1.2);
+    }
+  })();
+
+  // 地面同心星环
+  (function () {
+    var EXT = TR_R * 3.6;
+    for (var ring = 0; ring < RING_COUNT; ring++) {
+      var rad = TR_R * (0.55 + ring * 0.21);
+      var n = Math.floor(110 + ring * 34);
+      var app = 0.18 + (rad / EXT) * 0.7;
+      for (var i = 0; i < n; i++) {
+        var ang = i / n * Math.PI * 2 + ring * 0.42;
+        var jit = (rnd() - 0.5) * 3.0;
+        var c = pick(PINK.slice(0, 4), [0.32, 0.30, 0.24, 0.14]);
+        add(Math.cos(ang) * (rad + jit), -2, Math.sin(ang) * (rad + jit),
+            pickSize([1.2,1.6]), c, app + (rnd() - 0.5) * 0.12, 1.15, 0.4 + rnd() * 0.9);
+      }
+    }
+  })();
+
+  var N = PX.length;
+  var pX = new Float32Array(PX), pY = new Float32Array(PY), pZ = new Float32Array(PZ);
+  var pS = new Float32Array(PS), pR = new Float32Array(PR), pG = new Float32Array(PG), pB = new Float32Array(PB);
+  var pApp = new Float32Array(PAPP), pDur = new Float32Array(PDUR);
+  var pRad = new Float32Array(PRAD), pAng = new Float32Array(PANG);
+  var pSpin = new Float32Array(PSPIN), pSeed = new Float32Array(PSEED);
+
+  // 背景星星（屏幕空间）
+  var starX = new Float32Array(STARS), starY = new Float32Array(STARS),
+      starS = new Float32Array(STARS), starP = new Float32Array(STARS),
+      starC = new Float32Array(STARS * 3);
+  for (var si = 0; si < STARS; si++) {
+    starX[si] = rnd();
+    starY[si] = Math.pow(rnd(), 1.25);
+    starS[si] = 0.9 + rnd() * 1.5;
+    starP[si] = rnd() * Math.PI * 2;
+    var warm = rnd();
+    starC[si*3] = 1.0;
+    starC[si*3+1] = 0.82 + warm * 0.16;
+    starC[si*3+2] = 0.90 + warm * 0.10;
+  }
+
+  // 顶部星星形状
+  var starShape = (function () {
+    var outer = 1.0, inner = 0.42, pts = [];
+    for (var i = 0; i < 10; i++) {
+      var a = -Math.PI / 2 + i * Math.PI / 5;
+      var r = (i % 2 === 0) ? outer : inner;
+      pts.push([Math.cos(a) * r, Math.sin(a) * r]);
+    }
+    var out = [];
+    for (var i2 = 0; i2 < 10; i2++) {
+      var a2 = pts[i2], b2 = pts[(i2 + 1) % 10];
+      for (var k = 0; k < 9; k++) {
+        var tt = k / 9;
+        out.push([a2[0] + (b2[0] - a2[0]) * tt, a2[1] + (b2[1] - a2[1]) * tt]);
+      }
+    }
+    var filled = [], guard = 0;
+    while (filled.length < 280 && guard < 40000) {
+      guard++;
+      var rx = (rnd() * 2 - 1) * 0.95, ry = (rnd() * 2 - 1) * 0.95, hits = 0;
+      for (var j = 0; j < 10; j++) {
+        var p1 = pts[j], p2 = pts[(j + 1) % 10];
+        if ((p1[1] > ry) !== (p2[1] > ry)) {
+          if (rx < p1[0] + (ry - p1[1]) / (p2[1] - p1[1] + 1e-9) * (p2[0] - p1[0])) hits++;
+        }
+      }
+      if (hits % 2 === 1) filled.push([rx, ry]);
+    }
+    return out.concat(filled);
+  })();
+
+  // 冲击波方向
+  var BURST = 760;
+  var bX = new Float32Array(BURST), bY = new Float32Array(BURST), bZ = new Float32Array(BURST), bSp = new Float32Array(BURST);
+  for (var bi = 0; bi < BURST; bi++) {
+    var u = rnd() * 2 - 1, th2 = rnd() * Math.PI * 2, rr = Math.sqrt(1 - u * u);
+    bX[bi] = rr * Math.cos(th2);
+    bY[bi] = u;
+    bZ[bi] = rr * Math.sin(th2);
+    bSp[bi] = 0.55 + rnd() * 0.75;
+  }
+
+  /* ================= WebGL ================= */
+  function compile(type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function program(vs, fs) {
+    var p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+
+  var bgProg = program(
+    '#version 300 es\n' +
+    'out vec2 v_uv;\n' +
+    'void main(){\n' +
+    '  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n' +
+    '  v_uv = p;\n' +
+    '  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n' +
+    '}\n',
+    '#version 300 es\n' +
+    'precision highp float;\n' +
+    'in vec2 v_uv;\n' +
+    'uniform float u_aspect;\n' +
+    'out vec4 o;\n' +
+    'void main(){\n' +
+    '  vec2 p = v_uv - vec2(0.5, 0.46);\n' +
+    '  p.x *= u_aspect;\n' +
+    '  float r = length(p);\n' +
+    '  vec3 inner = vec3(0.085, 0.014, 0.050);\n' +
+    '  vec3 outer = vec3(0.012, 0.004, 0.014);\n' +
+    '  vec3 col = mix(inner, outer, smoothstep(0.0, 0.92, r));\n' +
+    '  float floorGlow = exp(-pow((v_uv.y - 0.80) * 3.4, 2.0)) * exp(-pow((v_uv.x - 0.5) * 1.45, 2.0));\n' +
+    '  col += vec3(0.105, 0.020, 0.052) * floorGlow;\n' +
+    '  o = vec4(col, 1.0);\n' +
+    '}\n'
+  );
+
+  var ptProg = program(
+    '#version 300 es\n' +
+    'layout(location=0) in vec2 a_pos;\n' +
+    'layout(location=1) in float a_size;\n' +
+    'layout(location=2) in vec3 a_col;\n' +
+    'layout(location=3) in float a_alpha;\n' +
+    'uniform vec2 u_res;\n' +
+    'out vec3 v_col;\n' +
+    'out float v_alpha;\n' +
+    'void main(){\n' +
+    '  vec2 c = a_pos / u_res * 2.0 - 1.0;\n' +
+    '  gl_Position = vec4(c.x, -c.y, 0.0, 1.0);\n' +
+    '  gl_PointSize = max(a_size, 1.0);\n' +
+    '  v_col = a_col;\n' +
+    '  v_alpha = a_alpha;\n' +
+    '}\n',
+    '#version 300 es\n' +
+    'precision mediump float;\n' +
+    'in vec3 v_col;\n' +
+    'in float v_alpha;\n' +
+    'out vec4 o;\n' +
+    'void main(){\n' +
+    '  vec2 d = gl_PointCoord - 0.5;\n' +
+    '  float r2 = dot(d, d) * 4.0;\n' +
+    '  if (r2 > 1.0) discard;\n' +
+    '  float core = exp(-r2 * 24.0);\n' +
+    '  float halo = exp(-r2 * 3.2) * 0.52;\n' +
+    '  float a = (core + halo) * v_alpha;\n' +
+    '  if (a < 0.0025) discard;\n' +
+    '  o = vec4(v_col * a, a);\n' +
+    '}\n'
+  );
+
+  var bgAspect = gl.getUniformLocation(bgProg, 'u_aspect');
+  var ptRes = gl.getUniformLocation(ptProg, 'u_res');
+
+  var CAP = N + 4000;
+  var buf = new Float32Array(CAP * 7);
+  var vao = gl.createVertexArray();
+  var vbo = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, buf.byteLength, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 28, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 28, 8);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 28, 12);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 28, 24);
+  gl.bindVertexArray(null);
+
+  var bgVao = gl.createVertexArray();
+  var maxPoint = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 1024;
+
+  /* ================= 相机 / 视口 ================= */
+  var dpr = 1, W = 1, H = 1, cx = 1, cyS = 1, focal = 1;
+  var D = 1150.0, LOOK_Y = 205.0, PITCH_BASE = 0.155;
+  var yaw = -0.55, pitch = PITCH_BASE, zoom = 1.0;
+
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    var w = Math.max(1, Math.floor(window.innerWidth * dpr));
+    var h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+    }
+    W = w; H = h;
+    cx = W / 2;
+    cyS = H * 0.485;
+    focal = (H * 0.60 / TR_H) * (D / Math.cos(PITCH_BASE));
+    gl.viewport(0, 0, W, H);
+    gl.uniform2f(ptRes, W, H);
+    gl.uniform1f(bgAspect, W / H);
+  }
+  window.addEventListener('resize', resize, { passive: true });
+
+  /* ================= 工具 ================= */
+  function easeOutCubic(x) { var q = 1 - x; return 1 - q * q * q; }
+  function smoothstep(a, b, x) {
+    var t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  }
+  function easeOutBack(x) {
+    var c1 = 1.70158, c3 = c1 + 1;
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  }
+
+  /* ================= 主循环 ================= */
+  var params = new URLSearchParams(location.search);
+  var startOffset = parseFloat(params.get('t') || '0') || 0;
+  var freezeAt = params.has('freeze');
+  var startTime = performance.now() - startOffset * 1000;
+  var n = 0;
+  var B = buf;
+  var yawCos = 1, yawSin = 0, cp = 1, sp = 0, fNow = 1, baseDepth = 1;
+  var flashEl = document.getElementById('flash');
+  var hudEl = document.getElementById('hud');
+  var hintEl = document.getElementById('hint');
+  var replayEl = document.getElementById('replay');
+
+  function push(x, y, size, r, g, b, a) {
+    if (n + 7 > B.length) return;
+    B[n++] = x; B[n++] = y; B[n++] = Math.min(size, maxPoint);
+    B[n++] = r; B[n++] = g; B[n++] = b; B[n++] = a;
+  }
+
+  function project(x, y, z) {
+    var dx = x * yawCos + z * yawSin;
+    var dz = -x * yawSin + z * yawCos;
+    var dy = y - LOOK_Y;
+    var yc = dy * cp - dz * sp;
+    var depth = baseDepth - (dy * sp + dz * cp);
+    if (depth < 60) return null;
+    var s = fNow / depth;
+    return [cx + dx * s, cyS - yc * s, s, depth];
+  }
+
+  function frame(now) {
+    var t = freezeAt ? startOffset : (now - startTime) / 1000;
+
+    yawCos = Math.cos(yaw); yawSin = Math.sin(yaw);
+    cp = Math.cos(pitch); sp = Math.sin(pitch);
+    fNow = focal * zoom;
+    baseDepth = D / cp;
+    n = 0;
+
+    // 背景星星
+    var starFade = smoothstep(0.0, 1.2, t);
+    for (var si = 0; si < STARS; si++) {
+      var tw = 0.30 + 0.42 * (0.5 + 0.5 * Math.sin(t * 0.7 + starP[si]));
+      push(starX[si] * W, starY[si] * H * 0.92,
+           starS[si] * dpr * 1.6,
+           starC[si*3], starC[si*3+1], starC[si*3+2],
+           tw * starFade * 0.9);
+    }
+
+    // 主体粒子
+    var globalFade = smoothstep(0, 0.9, t);
+    for (var i = 0; i < N; i++) {
+      var local = (t - pApp[i]) / pDur[i];
+      if (local <= 0) continue;
+
+      var e, alpha;
+      if (local < 1) {
+        e = easeOutCubic(local);
+        alpha = smoothstep(0, 0.16, local);
+      } else {
+        e = 1; alpha = 1;
+      }
+
+      var isGround = pY[i] < -1.5;
+      var rad = pRad[i] * (isGround ? (0.26 + 0.74 * e) : (1.62 - 0.62 * e));
+      var ang = pAng[i] + (1 - e) * pSpin[i];
+      var x = Math.cos(ang) * rad;
+      var z = Math.sin(ang) * rad;
+      var y = -2 + (pY[i] + 2) * e;
+
+      if (e >= 1) {
+        var w = t * 1.35 + pSeed[i] * 12.566;
+        x += Math.sin(w) * 0.75;
+        z += Math.cos(w * 0.87) * 0.75;
+        y += Math.sin(w * 1.13) * 0.65;
+      }
+
+      var dx = x * yawCos + z * yawSin;
+      var dz = -x * yawSin + z * yawCos;
+      var dy = y - LOOK_Y;
+      var yc = dy * cp - dz * sp;
+      var depth = baseDepth - (dy * sp + dz * cp);
+      if (depth < 60) continue;
+
+      var s = fNow / depth;
+      var sx = cx + dx * s;
+      var sy = cyS - yc * s;
+      if (sx < -80 || sx > W + 80 || sy < -80 || sy > H + 80) continue;
+
+      var fog = Math.min(1, Math.max(0.30, 1.12 - (depth - baseDepth) / 1600));
+      var twinkle = 0.84 + 0.16 * Math.sin(t * 2.1 + pSeed[i] * 21.0);
+      var glint = Math.max(0, Math.sin(t * 1.6 + pSeed[i] * 37.0));
+      var a = alpha * fog * twinkle * (1 + 0.75 * Math.pow(glint, 14)) * globalFade;
+
+      // 地面外围渐隐
+      if (pY[i] < -1.5) a *= 1 - smoothstep(0.62, 1.0, pRad[i] / (TR_R * 3.6));
+
+      if (a <= 0.004) continue;
+      push(sx, sy, pS[i] * s * 2.35, pR[i], pG[i], pB[i], Math.min(a, 1.6));
+    }
+
+    /* ---- 流星 ---- */
+    if (t > T_METEOR - 0.15 && t < T_IMPACT + 0.5) {
+      var mp = Math.min(1, Math.max(0, (t - T_METEOR) / (T_IMPACT - T_METEOR)));
+      var mEase = mp * mp;
+      var sx0 = 700, sy0 = 470, sz0 = -60;
+      var ex = 0, ey = TR_H + 34, ez = 0;
+      var fadeOut = t > T_IMPACT ? Math.max(0, 1 - (t - T_IMPACT) / 0.5) : 1;
+      var trail = 64;
+      for (var k = 0; k < trail; k++) {
+        var p2 = Math.max(0, mEase - k * 0.0026);
+        var hx = sx0 + (ex - sx0) * p2;
+        var hy = sy0 + (ey - sy0) * p2;
+        var hz = sz0 + (ez - sz0) * p2;
+        var pr = project(hx, hy, hz);
+        if (!pr) continue;
+        var kf = 1 - k / trail;
+        var aa = Math.pow(kf, 2.6) * fadeOut;
+        var sz2 = (7.0 * kf + 1.2) * dpr;
+        push(pr[0], pr[1], sz2 * 1.9, 1.0, 0.86 + 0.12 * kf, 0.94, aa * 0.8);
+      }
+      var head = project(sx0 + (ex - sx0) * mEase, sy0 + (ey - sy0) * mEase, sz0 + (ez - sz0) * mEase);
+      if (head) {
+        push(head[0], head[1], 30 * dpr * fadeOut, 1, 0.78, 0.90, 0.75 * fadeOut);
+        push(head[0], head[1], 9 * dpr * fadeOut, 1, 0.97, 1.0, 1.0 * fadeOut);
+      }
+    }
+
+    /* ---- 冲击波 / 顶部星星 / 光晕 ---- */
+    if (t >= T_IMPACT) {
+      var q = Math.min(1, (t - T_IMPACT) / 2.1);
+      var ease = 1 - Math.exp(-2.6 * q);
+      var iz = TR_H + 30;
+
+      // 爆发粒子
+      for (var b2 = 0; b2 < BURST; b2++) {
+        var rr2 = 880 * bSp[b2] * ease;
+        var bx2 = bX[b2] * rr2, by2 = iz + bY[b2] * rr2 * 0.85, bz2 = bZ[b2] * rr2;
+        var pp = project(bx2, by2, bz2);
+        if (!pp) continue;
+        var ba = Math.pow(1 - q, 2.2) * 0.7 * Math.min(1, q * 14);
+        if (ba <= 0.004) continue;
+        push(pp[0], pp[1], (1.4 + 1.6 * (1 - q)) * dpr * 2.0, 1.0, 0.72, 0.86, ba);
+      }
+
+      // 地面冲击环
+      var ringR = 1120 * (1 - Math.exp(-2.2 * q));
+      var ringA = Math.pow(1 - q, 2.4) * 0.55;
+      if (ringA > 0.004) {
+        for (var rg = 0; rg < 380; rg++) {
+          var ra = rg / 380 * Math.PI * 2;
+          var pr2 = project(Math.cos(ra) * ringR, -1, Math.sin(ra) * ringR);
+          if (!pr2) continue;
+          push(pr2[0], pr2[1], 2.6 * dpr, 1.0, 0.62, 0.80, ringA);
+        }
+      }
+
+      // 顶部星星
+      var sc = easeOutBack(Math.min(1, (t - T_IMPACT) / 0.62));
+      var center = project(0, TR_H + 34, 0);
+      if (center) {
+        flashEl.style.setProperty('--fx', (center[0] / dpr).toFixed(1) + 'px');
+        flashEl.style.setProperty('--fy', (center[1] / dpr).toFixed(1) + 'px');
+      }
+      if (center && sc > 0.02) {
+        var R = 34 * center[2] * sc;
+        var rot = t * 0.32;
+        var cs = Math.cos(rot), sn = Math.sin(rot);
+        for (var s3 = 0; s3 < starShape.length; s3++) {
+          var lx = starShape[s3][0], ly = starShape[s3][1];
+          var rx2 = lx * cs - ly * sn;
+          var ry2 = lx * sn + ly * cs;
+          var edge = s3 < 90;
+          push(center[0] + rx2 * R, center[1] - ry2 * R,
+               Math.max(1.5 * dpr, (edge ? 4.2 : 2.0) * center[2] * sc),
+               1.0, edge ? 0.97 : 0.90, 0.99, edge ? 0.95 : 0.62);
+        }
+        // 光晕
+        var halo = 300 * center[2] * sc / dpr;
+        var pulse = 1 + 0.06 * Math.sin(t * 1.9);
+        push(center[0], center[1], halo * dpr * 2.2 * pulse, 1.0, 0.55, 0.75, 0.10 * sc);
+        push(center[0], center[1], 120 * dpr * sc, 1.0, 0.80, 0.90, 0.16 * sc * pulse);
+      }
+    }
+
+    /* ---- 绘制 ---- */
+    gl.bindVertexArray(bgVao);
+    gl.disable(gl.BLEND);
+    gl.useProgram(bgProg);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindVertexArray(vao);
+    gl.useProgram(ptProg);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, B, 0, n);
+    gl.drawArrays(gl.POINTS, 0, n / 7);
+
+    // 闪光
+    var fo = 0;
+    if (t > T_IMPACT && t < T_IMPACT + 1.6) fo = Math.exp(-(t - T_IMPACT) * 6.0) * 0.58;
+    flashEl.style.opacity = fo.toFixed(3);
+
+    if (t > T_IMPACT + 0.5 && !hudEl.classList.contains('show')) {
+      hudEl.classList.add('show');
+      replayEl.classList.add('show');
+      hintEl.classList.add('show');
+      setTimeout(function () { hintEl.classList.add('dim'); }, 7000);
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  /* ================= 交互 ================= */
+  var dragging = false, lastX = 0, lastY = 0, spinVel = 0, lastMoveT = 0;
+
+  canvas.addEventListener('pointerdown', function (ev) {
+    dragging = true;
+    canvas.classList.add('dragging');
+    lastX = ev.clientX; lastY = ev.clientY; spinVel = 0;
+    canvas.setPointerCapture(ev.pointerId);
+  });
+  canvas.addEventListener('pointermove', function (ev) {
+    if (!dragging) return;
+    var dx = ev.clientX - lastX;
+    var dy = ev.clientY - lastY;
+    lastX = ev.clientX; lastY = ev.clientY;
+    yaw += dx * 0.0055;
+    pitch = Math.min(0.46, Math.max(0.02, pitch - dy * 0.0028));
+    spinVel = dx * 0.20;
+    lastMoveT = performance.now();
+  });
+  function endDrag() {
+    dragging = false;
+    canvas.classList.remove('dragging');
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('pointerleave', function () { if (dragging) endDrag(); });
+
+  canvas.addEventListener('wheel', function (ev) {
+    ev.preventDefault();
+    zoom = Math.min(2.4, Math.max(0.55, zoom * Math.exp(-ev.deltaY * 0.0009)));
+  }, { passive: false });
+
+  canvas.addEventListener('dblclick', function () {
+    yaw = -0.55; pitch = PITCH_BASE; zoom = 1;
+  });
+
+  function replay() {
+    startTime = performance.now();
+    hudEl.classList.remove('show');
+    replayEl.classList.remove('show');
+    hintEl.classList.remove('show', 'dim');
+    flashEl.style.opacity = '0';
+  }
+  replayEl.addEventListener('click', replay);
+  window.addEventListener('keydown', function (ev) {
+    if (ev.key === 'r' || ev.key === 'R') replay();
+  });
+
+  // 自动旋转 + 拖拽惯性
+  var lastT = performance.now();
+  function tick(now) {
+    var dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    if (!dragging) {
+      yaw += (0.135 + spinVel) * dt;
+      spinVel *= Math.pow(0.02, dt);
+      if (Math.abs(spinVel) < 0.0005) spinVel = 0;
+    }
+    requestAnimationFrame(tick);
+  }
+
+  resize();
+  requestAnimationFrame(frame);
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
